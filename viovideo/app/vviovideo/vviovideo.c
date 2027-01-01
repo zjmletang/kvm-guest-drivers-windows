@@ -1202,7 +1202,9 @@ static size_t vv_fwht_size(const BYTE *p,
         return 0;
     }
     payload = vv_be32(p + 40);
-    if (!payload || payload > available - VV_FWHT_HEADER || reported != payload + VV_FWHT_HEADER)
+    /* A multiplanar device may leave the top-level bytesused at zero.
+     * Use the in-band length only for a validated FWHT v3 picture. */
+    if (!payload || payload > available - VV_FWHT_HEADER || (reported && reported != payload + VV_FWHT_HEADER))
     {
         return 0;
     }
@@ -1213,6 +1215,20 @@ static int vv_encoder_capacity(VV_STREAM *stream)
 {
     struct virtio_video_params p;
     int rc = vv_get_params(stream, VIRTIO_VIDEO_QUEUE_TYPE_OUTPUT, &p);
+    if (rc == VV_ERROR && GetLastError() == ERROR_INVALID_PARAMETER)
+    {
+        /* The reference device queries COMPOSE on coded capture queues.
+         * vicodec rejects that query. Its FWHT allocation is bounded by
+         * three bytes per pixel plus the frame header. The raw geometry
+         * has already been checked against the negotiated input plane. */
+        size_t bound = (size_t)stream->width * stream->height * 3 + VV_FWHT_HEADER;
+        if (bound > VV_MAX_QUEUED_BYTES)
+        {
+            return VV_ERROR_TOO_LARGE;
+        }
+        stream->frame_size = bound;
+        return VV_OK;
+    }
     if (rc != VV_OK)
     {
         return rc;
