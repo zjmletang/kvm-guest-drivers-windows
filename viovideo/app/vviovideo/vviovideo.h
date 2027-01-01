@@ -25,6 +25,13 @@
  * SUCH DAMAGE.
  */
 
+/*
+ * viovideo user space helper library.
+ *
+ * Thin wrapper over the viovideo driver IOCTLs that hides the asynchronous
+ * RESOURCE_QUEUE handling, the buffer pools and the decoder resolution
+ * change flow. Link vviovideo.c statically.
+ */
 #ifndef __VVIOVIDEO_H__
 #define __VVIOVIDEO_H__
 
@@ -58,6 +65,15 @@ extern "C"
         unsigned int height;
     } VV_DECODER_PARAMS;
 
+    /* A decoded frame copied out of the device buffers */
+    typedef struct _VV_FRAME
+    {
+        void *data;         /* caller allocated */
+        size_t capacity;    /* size of data */
+        size_t size;        /* bytes filled in, set by vv_get_frame() */
+        unsigned int flags; /* enum virtio_video_buffer_flag */
+    } VV_FRAME;
+
     /* Open the first device with the requested role. vv_open selects a decoder. */
     VV_DEVICE *vv_open(void);
     VV_DEVICE *vv_open_encoder(void);
@@ -67,7 +83,33 @@ extern "C"
     int vv_create_decoder(VV_DEVICE *device, const VV_DECODER_PARAMS *params, VV_STREAM **stream);
     void vv_destroy(VV_STREAM *stream);
 
-    /* Capacity of each compressed input buffer */
+    /* Queues a bitstream chunk for decoding. The chunk must fit one input buffer
+     * of the stream (the size is reported by vv_get_input_buffer_size()) and, for
+     * the codecs that need whole frames in a buffer, must be frame aligned.
+     * The first submission waits for the initial resolution event. Subsequent
+     * calls wait when the input pool or command queue is full. Consume decoded
+     * frames regularly to keep the output queue bounded. */
+    int vv_submit(VV_STREAM *stream, const void *data, size_t size);
+
+    /* Waits up to timeout_ms for a decoded frame. Returns VV_OK when a frame
+     * has been copied, VV_ERROR_TIMEOUT when none arrived and 1 when the
+     * device signalled the end of the stream. On VV_ERROR_TOO_LARGE, size
+     * contains the required capacity and the frame remains queued for retry. */
+    int vv_get_frame(VV_STREAM *stream, VV_FRAME *frame, int timeout_ms);
+
+    /* Asks the decoder to return the frames still in the pipe, the following
+     * vv_get_frame() calls end with the end of stream */
+    int vv_drain(VV_STREAM *stream);
+
+    /* GetLastError() code of the failed OUTPUT queue request, 0 while none failed */
+    DWORD vv_get_stream_error(VV_STREAM *stream);
+
+    /* Number of returned input buffers flagged ERR by the decoder.
+     * These do not stop decoding. Query after vv_submit() or vv_drain()
+     * on the submitting thread. A completed drain includes all inputs. */
+    unsigned int vv_get_input_errors(const VV_STREAM *stream);
+
+    /* Largest chunk vv_submit() accepts for the stream */
     size_t vv_get_input_buffer_size(VV_STREAM *stream);
 
     /* Device configuration (virtio_video_config) */
