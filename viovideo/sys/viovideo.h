@@ -495,6 +495,15 @@ struct virtio_video_event
 
 #pragma pack(pop)
 
+/*
+ * Driver interface. Every IOCTL maps to exactly one virtio-video command
+ * and completes when the device has answered, except for IOCTL_VIOVIDEO_RESOURCE_QUEUE
+ * and IOCTL_VIOVIDEO_GET_EVENT, which may stay pending for arbitrary time.
+ * Stream and resource IDs are allocated by the driver. The memory backing
+ * a resource is allocated by the driver as contiguous, device accessible
+ * ("guest pages") memory; data is copied in and out by the driver.
+ */
+
 #define FILE_DEVICE_VIOVIDEO    FILE_DEVICE_UNKNOWN
 
 #define IOCTL_VIOVIDEO_GET_INFO CTL_CODE(FILE_DEVICE_VIOVIDEO, 0x800, METHOD_BUFFERED, FILE_ANY_ACCESS)
@@ -503,9 +512,13 @@ struct virtio_video_event
 #define IOCTL_VIOVIDEO_STREAM_CREATE                                                                                   \
     CTL_CODE(FILE_DEVICE_VIOVIDEO, 0x802, METHOD_BUFFERED, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
 #define IOCTL_VIOVIDEO_STREAM_DESTROY CTL_CODE(FILE_DEVICE_VIOVIDEO, 0x803, METHOD_BUFFERED, FILE_WRITE_ACCESS)
+#define IOCTL_VIOVIDEO_STREAM_DRAIN   CTL_CODE(FILE_DEVICE_VIOVIDEO, 0x804, METHOD_BUFFERED, FILE_WRITE_ACCESS)
 #define IOCTL_VIOVIDEO_RESOURCE_CREATE                                                                                 \
     CTL_CODE(FILE_DEVICE_VIOVIDEO, 0x805, METHOD_BUFFERED, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
+#define IOCTL_VIOVIDEO_RESOURCE_QUEUE                                                                                  \
+    CTL_CODE(FILE_DEVICE_VIOVIDEO, 0x806, METHOD_BUFFERED, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
 #define IOCTL_VIOVIDEO_RESOURCE_DESTROY_ALL CTL_CODE(FILE_DEVICE_VIOVIDEO, 0x807, METHOD_BUFFERED, FILE_WRITE_ACCESS)
+#define IOCTL_VIOVIDEO_QUEUE_CLEAR          CTL_CODE(FILE_DEVICE_VIOVIDEO, 0x808, METHOD_BUFFERED, FILE_WRITE_ACCESS)
 #define IOCTL_VIOVIDEO_GET_PARAMS                                                                                      \
     CTL_CODE(FILE_DEVICE_VIOVIDEO, 0x809, METHOD_BUFFERED, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
 #define IOCTL_VIOVIDEO_SET_PARAMS CTL_CODE(FILE_DEVICE_VIOVIDEO, 0x80A, METHOD_BUFFERED, FILE_WRITE_ACCESS)
@@ -557,6 +570,24 @@ typedef struct _VIOVIDEO_RESOURCE_CREATE_INPUT
     UINT32 plane_offsets[VIRTIO_VIDEO_MAX_PLANES];
     UINT32 plane_sizes[VIRTIO_VIDEO_MAX_PLANES];
 } VIOVIDEO_RESOURCE_CREATE_INPUT, *PVIOVIDEO_RESOURCE_CREATE_INPUT;
+
+/*
+ * IOCTL_VIOVIDEO_RESOURCE_QUEUE
+ * Input: VIOVIDEO_RESOURCE_QUEUE_INPUT followed, for an INPUT queue, by the
+ * data to be processed (data_sizes[0] bytes).
+ * Output: struct virtio_video_resource_queue_resp followed, for an OUTPUT queue,
+ * by up to data_bytes of the processed data. Information reports the total size.
+ */
+typedef struct _VIOVIDEO_RESOURCE_QUEUE_INPUT
+{
+    UINT32 stream_id;
+    UINT32 queue_type;
+    UINT32 resource_id;
+    UINT64 timestamp; /* Must be 0 for OUTPUT queues */
+    UINT32 num_data_sizes;
+    UINT32 data_sizes[VIRTIO_VIDEO_MAX_PLANES];
+    UINT32 data_bytes; /* INPUT: size of the appended data, OUTPUT: size of the output buffer */
+} VIOVIDEO_RESOURCE_QUEUE_INPUT, *PVIOVIDEO_RESOURCE_QUEUE_INPUT;
 
 /* IOCTL_VIOVIDEO_SET_PARAMS, input */
 typedef struct _VIOVIDEO_SET_PARAMS_INPUT
