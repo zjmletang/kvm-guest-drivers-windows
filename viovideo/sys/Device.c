@@ -116,6 +116,8 @@ VioVideoDeviceAdd(IN WDFDRIVER Driver, IN PWDFDEVICE_INIT DeviceInit)
         devCtx->EventBufferPosted[i] = FALSE;
     }
 
+    devCtx->NextResourceId = 1;
+
     /* Both virtqueues share a single interrupt */
     WDF_INTERRUPT_CONFIG_INIT(&interruptConfig, VioVideoInterruptIsr, VioVideoInterruptDpc);
     status = WdfInterruptCreate(device, &interruptConfig, WDF_NO_OBJECT_ATTRIBUTES, &devCtx->Interrupt);

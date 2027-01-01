@@ -47,6 +47,7 @@ C_ASSERT(sizeof(struct virtio_video_resource_queue_resp) == 24);
 #define VIOVIDEO_DMA_TAG_EVT        'eVvV'
 
 /* Number of command descriptors pre-allocated per device */
+#define VIOVIDEO_DMA_TAG_RES        'rVvV'
 #define VIOVIDEO_CMD_POOL_SIZE      64
 /* Number of buffers posted to the event queue */
 #define VIOVIDEO_EVENT_BUFFER_COUNT 8
@@ -71,10 +72,21 @@ typedef struct VirtIOBufferDescriptor VIO_SG, *PVIO_SG;
 typedef struct _DEVICE_CONTEXT DEVICE_CONTEXT, *PDEVICE_CONTEXT;
 typedef struct _VIOVIDEO_STREAM VIOVIDEO_STREAM, *PVIOVIDEO_STREAM;
 
+/* A resource is a contiguous, device accessible memory block registered with the device */
+typedef struct _VIOVIDEO_RESOURCE
+{
+    LIST_ENTRY ListEntry; /* VIOVIDEO_STREAM.ResourceList */
+    ULONG ResourceId;
+    ULONG QueueType;
+    PVOID Va;
+    SIZE_T Size;
+} VIOVIDEO_RESOURCE, *PVIOVIDEO_RESOURCE;
+
 struct _VIOVIDEO_STREAM
 {
     ULONG StreamId;
     WDFFILEOBJECT FileObject;
+    LIST_ENTRY ResourceList;
 };
 
 /*
@@ -133,6 +145,9 @@ struct _DEVICE_CONTEXT
     /* Serialize passive operations, never taken by the DPC or cancel callback. */
     WDFWAITLOCK StreamLock;
     PVIOVIDEO_STREAM Stream;
+    ULONG NextResourceId;
+    SIZE_T AllocatedBytes;
+    ULONG AllocatedResources;
     BOOLEAN Failed;
 
     struct virtio_video_config Config;
@@ -174,6 +189,12 @@ NTSTATUS VioVideoCommandMapResponse(IN ULONG ExpectedType, IN ULONG ResponseType
 PVIOVIDEO_STREAM VioVideoStreamCreate(IN PDEVICE_CONTEXT DevExt, IN WDFFILEOBJECT FileObject);
 VOID VioVideoStreamDestroy(IN PDEVICE_CONTEXT DevExt, IN PVIOVIDEO_STREAM Stream);
 NTSTATUS VioVideoCloseStream(IN PDEVICE_CONTEXT DevExt, IN PVIOVIDEO_STREAM Stream);
+PVIOVIDEO_RESOURCE VioVideoResourceCreate(IN PDEVICE_CONTEXT DevExt,
+                                          IN PVIOVIDEO_STREAM Stream,
+                                          IN ULONG QueueType,
+                                          IN SIZE_T Size);
+VOID VioVideoResourceDestroyAll(IN PDEVICE_CONTEXT DevExt, IN PVIOVIDEO_STREAM Stream, IN ULONG QueueType);
+VOID VioVideoResourceRetire(IN PDEVICE_CONTEXT DevExt, IN PVIOVIDEO_RESOURCE Resource);
 
 /* Queue.c */
 EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL VioVideoEvtIoDeviceControl;

@@ -503,6 +503,9 @@ struct virtio_video_event
 #define IOCTL_VIOVIDEO_STREAM_CREATE                                                                                   \
     CTL_CODE(FILE_DEVICE_VIOVIDEO, 0x802, METHOD_BUFFERED, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
 #define IOCTL_VIOVIDEO_STREAM_DESTROY CTL_CODE(FILE_DEVICE_VIOVIDEO, 0x803, METHOD_BUFFERED, FILE_WRITE_ACCESS)
+#define IOCTL_VIOVIDEO_RESOURCE_CREATE                                                                                 \
+    CTL_CODE(FILE_DEVICE_VIOVIDEO, 0x805, METHOD_BUFFERED, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
+#define IOCTL_VIOVIDEO_RESOURCE_DESTROY_ALL CTL_CODE(FILE_DEVICE_VIOVIDEO, 0x807, METHOD_BUFFERED, FILE_WRITE_ACCESS)
 #define IOCTL_VIOVIDEO_GET_PARAMS                                                                                      \
     CTL_CODE(FILE_DEVICE_VIOVIDEO, 0x809, METHOD_BUFFERED, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
 #define IOCTL_VIOVIDEO_SET_PARAMS CTL_CODE(FILE_DEVICE_VIOVIDEO, 0x80A, METHOD_BUFFERED, FILE_WRITE_ACCESS)
@@ -544,6 +547,16 @@ typedef struct _VIOVIDEO_QUEUE_INPUT
     UINT32 stream_id;
     UINT32 queue_type; /* One of enum virtio_video_queue_type */
 } VIOVIDEO_QUEUE_INPUT, *PVIOVIDEO_QUEUE_INPUT;
+
+/* IOCTL_VIOVIDEO_RESOURCE_CREATE, output: UINT32 resource_id */
+typedef struct _VIOVIDEO_RESOURCE_CREATE_INPUT
+{
+    UINT32 stream_id;
+    UINT32 queue_type; /* One of enum virtio_video_queue_type */
+    UINT32 num_planes;
+    UINT32 plane_offsets[VIRTIO_VIDEO_MAX_PLANES];
+    UINT32 plane_sizes[VIRTIO_VIDEO_MAX_PLANES];
+} VIOVIDEO_RESOURCE_CREATE_INPUT, *PVIOVIDEO_RESOURCE_CREATE_INPUT;
 
 /* IOCTL_VIOVIDEO_SET_PARAMS, input */
 typedef struct _VIOVIDEO_SET_PARAMS_INPUT

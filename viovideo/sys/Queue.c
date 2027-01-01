@@ -37,6 +37,8 @@
 #pragma alloc_text(PAGE, VioVideoEvtFileCleanup)
 #endif
 
+#define VIOVIDEO_MAX_RESOURCE_SIZE (256u * 1024u * 1024u)
+
 static __inline BOOLEAN VioVideoQueueTypeValid(IN ULONG QueueType)
 {
     return QueueType == VIRTIO_VIDEO_QUEUE_TYPE_INPUT || QueueType == VIRTIO_VIDEO_QUEUE_TYPE_OUTPUT;
@@ -206,6 +208,123 @@ static VOID VioVideoIoStreamDestroy(IN WDFREQUEST Request, IN PDEVICE_CONTEXT De
     }
 
     status = VioVideoCloseStream(DevExt, stream);
+    WdfRequestComplete(Request, status);
+}
+
+static VOID VioVideoIoResourceCreate(IN WDFREQUEST Request, IN PDEVICE_CONTEXT DevExt)
+{
+    NTSTATUS status;
+    PVIOVIDEO_RESOURCE_CREATE_INPUT input;
+    PULONG resourceId;
+    SIZE_T outputLength;
+    PVIOVIDEO_STREAM stream;
+    PVIOVIDEO_RESOURCE resource;
+    PHYSICAL_ADDRESS pa;
+    struct virtio_video_resource_create cmd;
+    struct virtio_video_mem_entry entry;
+
+    status = WdfRequestRetrieveInputBuffer(Request, sizeof(*input), (PVOID *)&input, NULL);
+    if (!NT_SUCCESS(status))
+    {
+        goto Complete;
+    }
+    status = WdfRequestRetrieveOutputBuffer(Request, sizeof(*resourceId), (PVOID *)&resourceId, &outputLength);
+    if (!NT_SUCCESS(status))
+    {
+        goto Complete;
+    }
+    if (!VioVideoQueueTypeValid(input->queue_type) || input->num_planes != 1 || input->plane_offsets[0] != 0 ||
+        input->plane_sizes[0] == 0 || input->plane_sizes[0] > VIOVIDEO_MAX_RESOURCE_SIZE)
+    {
+        status = STATUS_INVALID_PARAMETER;
+        goto Complete;
+    }
+    status = VioVideoGetStream(DevExt, Request, input->stream_id, &stream);
+    if (!NT_SUCCESS(status))
+    {
+        goto Complete;
+    }
+
+    resource = VioVideoResourceCreate(DevExt, stream, input->queue_type, input->plane_sizes[0]);
+    if (resource == NULL)
+    {
+        status = STATUS_INSUFFICIENT_RESOURCES;
+        goto Complete;
+    }
+    pa = VirtIOWdfDeviceGetPhysicalAddress(&DevExt->VDevice.VIODevice, resource->Va);
+    RtlZeroMemory(&cmd, sizeof(cmd));
+    cmd.hdr.type = VIRTIO_VIDEO_CMD_RESOURCE_CREATE;
+    cmd.hdr.stream_id = stream->StreamId;
+    cmd.queue_type = input->queue_type;
+    cmd.resource_id = resource->ResourceId;
+    cmd.planes_layout = VIRTIO_VIDEO_PLANES_LAYOUT_SINGLE_BUFFER;
+    cmd.num_planes = 1;
+    cmd.num_entries[0] = 1;
+    RtlZeroMemory(&entry, sizeof(entry));
+    entry.addr = pa.QuadPart;
+    entry.length = input->plane_sizes[0];
+
+    status = VioVideoCommandSync(DevExt,
+                                 VIRTIO_VIDEO_RESP_OK_NODATA,
+                                 &cmd,
+                                 sizeof(cmd),
+                                 &entry,
+                                 sizeof(entry),
+                                 NULL,
+                                 0,
+                                 NULL);
+    if (!NT_SUCCESS(status))
+    {
+        if (!DevExt->Failed)
+        {
+            VioVideoResourceRetire(DevExt, resource);
+        }
+        goto Complete;
+    }
+
+    *resourceId = resource->ResourceId;
+    WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS, sizeof(*resourceId));
+    return;
+
+Complete:
+    WdfRequestComplete(Request, status);
+}
+
+static VOID VioVideoIoResourceDestroyAll(IN WDFREQUEST Request, IN PDEVICE_CONTEXT DevExt)
+{
+    NTSTATUS status;
+    PVIOVIDEO_QUEUE_INPUT input;
+    PVIOVIDEO_STREAM stream;
+    struct virtio_video_queue_command cmd;
+
+    status = WdfRequestRetrieveInputBuffer(Request, sizeof(*input), (PVOID *)&input, NULL);
+    if (!NT_SUCCESS(status))
+    {
+        WdfRequestComplete(Request, status);
+        return;
+    }
+    if (!VioVideoQueueTypeValid(input->queue_type))
+    {
+        WdfRequestComplete(Request, STATUS_INVALID_PARAMETER);
+        return;
+    }
+    status = VioVideoGetStream(DevExt, Request, input->stream_id, &stream);
+    if (!NT_SUCCESS(status))
+    {
+        WdfRequestComplete(Request, status);
+        return;
+    }
+
+    RtlZeroMemory(&cmd, sizeof(cmd));
+    cmd.hdr.type = VIRTIO_VIDEO_CMD_RESOURCE_DESTROY_ALL;
+    cmd.hdr.stream_id = stream->StreamId;
+    cmd.queue_type = input->queue_type;
+    status = VioVideoCommandSync(DevExt, VIRTIO_VIDEO_RESP_OK_NODATA, &cmd, sizeof(cmd), NULL, 0, NULL, 0, NULL);
+
+    if (NT_SUCCESS(status))
+    {
+        VioVideoResourceDestroyAll(DevExt, stream, cmd.queue_type);
+    }
     WdfRequestComplete(Request, status);
 }
 
@@ -417,6 +536,12 @@ VOID VioVideoEvtIoDeviceControl(IN WDFQUEUE Queue,
             break;
         case IOCTL_VIOVIDEO_STREAM_DESTROY:
             VioVideoIoStreamDestroy(Request, devCtx);
+            break;
+        case IOCTL_VIOVIDEO_RESOURCE_CREATE:
+            VioVideoIoResourceCreate(Request, devCtx);
+            break;
+        case IOCTL_VIOVIDEO_RESOURCE_DESTROY_ALL:
+            VioVideoIoResourceDestroyAll(Request, devCtx);
             break;
         case IOCTL_VIOVIDEO_GET_PARAMS:
             VioVideoIoGetParams(Request, devCtx);
