@@ -522,7 +522,12 @@ struct virtio_video_event
 #define IOCTL_VIOVIDEO_GET_PARAMS                                                                                      \
     CTL_CODE(FILE_DEVICE_VIOVIDEO, 0x809, METHOD_BUFFERED, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
 #define IOCTL_VIOVIDEO_SET_PARAMS CTL_CODE(FILE_DEVICE_VIOVIDEO, 0x80A, METHOD_BUFFERED, FILE_WRITE_ACCESS)
-#define IOCTL_VIOVIDEO_GET_EVENT  CTL_CODE(FILE_DEVICE_VIOVIDEO, 0x80E, METHOD_BUFFERED, FILE_READ_ACCESS)
+#define IOCTL_VIOVIDEO_QUERY_CONTROL                                                                                   \
+    CTL_CODE(FILE_DEVICE_VIOVIDEO, 0x80B, METHOD_BUFFERED, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
+#define IOCTL_VIOVIDEO_GET_CONTROL                                                                                     \
+    CTL_CODE(FILE_DEVICE_VIOVIDEO, 0x80C, METHOD_BUFFERED, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
+#define IOCTL_VIOVIDEO_SET_CONTROL CTL_CODE(FILE_DEVICE_VIOVIDEO, 0x80D, METHOD_BUFFERED, FILE_WRITE_ACCESS)
+#define IOCTL_VIOVIDEO_GET_EVENT   CTL_CODE(FILE_DEVICE_VIOVIDEO, 0x80E, METHOD_BUFFERED, FILE_READ_ACCESS)
 
 #pragma pack(push, 1)
 
@@ -595,6 +600,22 @@ typedef struct _VIOVIDEO_SET_PARAMS_INPUT
     UINT32 stream_id;
     struct virtio_video_params params;
 } VIOVIDEO_SET_PARAMS_INPUT, *PVIOVIDEO_SET_PARAMS_INPUT;
+
+/* IOCTL_VIOVIDEO_QUERY_CONTROL / GET_CONTROL, input */
+typedef struct _VIOVIDEO_CONTROL_INPUT
+{
+    UINT32 stream_id;
+    UINT32 control; /* One of enum virtio_video_control_type */
+    UINT32 format;  /* QUERY_CONTROL only: One of enum virtio_video_format */
+} VIOVIDEO_CONTROL_INPUT, *PVIOVIDEO_CONTROL_INPUT;
+
+/* IOCTL_VIOVIDEO_SET_CONTROL, input followed by the control value (8 bytes) */
+typedef struct _VIOVIDEO_SET_CONTROL_INPUT
+{
+    UINT32 stream_id;
+    UINT32 control; /* One of enum virtio_video_control_type */
+    UINT64 value;
+} VIOVIDEO_SET_CONTROL_INPUT, *PVIOVIDEO_SET_CONTROL_INPUT;
 
 #pragma pack(pop)
 
