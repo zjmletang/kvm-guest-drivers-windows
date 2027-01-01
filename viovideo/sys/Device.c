@@ -51,6 +51,7 @@ VioVideoDeviceAdd(IN WDFDRIVER Driver, IN PWDFDEVICE_INIT DeviceInit)
     WDF_OBJECT_ATTRIBUTES attributes;
     WDF_PNPPOWER_EVENT_CALLBACKS pnpPowerCallbacks;
     WDF_FILEOBJECT_CONFIG fileConfig;
+    WDF_WORKITEM_CONFIG workConfig;
     ULONG i;
 
     UNREFERENCED_PARAMETER(Driver);
@@ -99,6 +100,13 @@ VioVideoDeviceAdd(IN WDFDRIVER Driver, IN PWDFDEVICE_INIT DeviceInit)
         TraceEvents(TRACE_LEVEL_ERROR, DBG_PNP, "WdfSpinLockCreate failed 0x%x\n", status);
         return status;
     }
+    WDF_WORKITEM_CONFIG_INIT(&workConfig, VioVideoCompleteWork);
+    workConfig.AutomaticSerialization = FALSE;
+    status = WdfWorkItemCreate(&workConfig, &attributes, &devCtx->CompletionWork);
+    if (!NT_SUCCESS(status))
+    {
+        return status;
+    }
     status = WdfWaitLockCreate(&attributes, &devCtx->StreamLock);
     if (!NT_SUCCESS(status))
     {
@@ -108,6 +116,7 @@ VioVideoDeviceAdd(IN WDFDRIVER Driver, IN PWDFDEVICE_INIT DeviceInit)
 
     InitializeListHead(&devCtx->CmdFreeList);
     InitializeListHead(&devCtx->CmdPendingList);
+    InitializeListHead(&devCtx->CmdDoneList);
     devCtx->EventRingHead = 0;
     devCtx->EventRingCount = 0;
     for (i = 0; i < VIOVIDEO_EVENT_BUFFER_COUNT; i++)
@@ -115,6 +124,7 @@ VioVideoDeviceAdd(IN WDFDRIVER Driver, IN PWDFDEVICE_INIT DeviceInit)
         devCtx->EventBuffers[i] = NULL;
         devCtx->EventBufferPosted[i] = FALSE;
     }
+    devCtx->NextResourceId = 1;
 
     /* Both virtqueues share a single interrupt */
     WDF_INTERRUPT_CONFIG_INIT(&interruptConfig, VioVideoInterruptIsr, VioVideoInterruptDpc);
