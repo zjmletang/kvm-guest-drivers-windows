@@ -64,6 +64,7 @@ VioVideoDeviceAdd(IN WDFDRIVER Driver, IN PWDFDEVICE_INIT DeviceInit)
     pnpPowerCallbacks.EvtDeviceD0Exit = VioVideoEvtDeviceD0Exit;
     WdfDeviceInitSetPnpPowerEventCallbacks(DeviceInit, &pnpPowerCallbacks);
 
+    /* Streams are owned by the file object that created them */
     WDF_FILEOBJECT_CONFIG_INIT(&fileConfig, NULL, NULL, VioVideoEvtFileCleanup);
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attributes, VIOVIDEO_FILE);
     WdfDeviceInitSetFileObjectConfig(DeviceInit, &fileConfig, &attributes);
