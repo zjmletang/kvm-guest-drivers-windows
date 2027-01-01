@@ -51,6 +51,7 @@ VioVideoDeviceAdd(IN WDFDRIVER Driver, IN PWDFDEVICE_INIT DeviceInit)
     WDF_OBJECT_ATTRIBUTES attributes;
     WDF_PNPPOWER_EVENT_CALLBACKS pnpPowerCallbacks;
     WDF_FILEOBJECT_CONFIG fileConfig;
+    ULONG i;
 
     UNREFERENCED_PARAMETER(Driver);
     PAGED_CODE();
@@ -68,6 +69,7 @@ VioVideoDeviceAdd(IN WDFDRIVER Driver, IN PWDFDEVICE_INIT DeviceInit)
     WDF_FILEOBJECT_CONFIG_INIT(&fileConfig, NULL, NULL, VioVideoEvtFileCleanup);
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attributes, VIOVIDEO_FILE);
     WdfDeviceInitSetFileObjectConfig(DeviceInit, &fileConfig, &attributes);
+    /* The event channel belongs to the sole open decoder session. */
     WdfDeviceInitSetExclusive(DeviceInit, TRUE);
 
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attributes, DEVICE_CONTEXT);
@@ -91,6 +93,12 @@ VioVideoDeviceAdd(IN WDFDRIVER Driver, IN PWDFDEVICE_INIT DeviceInit)
         TraceEvents(TRACE_LEVEL_ERROR, DBG_PNP, "WdfSpinLockCreate failed 0x%x\n", status);
         return status;
     }
+    status = WdfSpinLockCreate(&attributes, &devCtx->EventQueueLock);
+    if (!NT_SUCCESS(status))
+    {
+        TraceEvents(TRACE_LEVEL_ERROR, DBG_PNP, "WdfSpinLockCreate failed 0x%x\n", status);
+        return status;
+    }
     status = WdfWaitLockCreate(&attributes, &devCtx->StreamLock);
     if (!NT_SUCCESS(status))
     {
@@ -100,6 +108,13 @@ VioVideoDeviceAdd(IN WDFDRIVER Driver, IN PWDFDEVICE_INIT DeviceInit)
 
     InitializeListHead(&devCtx->CmdFreeList);
     InitializeListHead(&devCtx->CmdPendingList);
+    devCtx->EventRingHead = 0;
+    devCtx->EventRingCount = 0;
+    for (i = 0; i < VIOVIDEO_EVENT_BUFFER_COUNT; i++)
+    {
+        devCtx->EventBuffers[i] = NULL;
+        devCtx->EventBufferPosted[i] = FALSE;
+    }
 
     /* Both virtqueues share a single interrupt */
     WDF_INTERRUPT_CONFIG_INIT(&interruptConfig, VioVideoInterruptIsr, VioVideoInterruptDpc);

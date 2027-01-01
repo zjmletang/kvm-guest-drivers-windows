@@ -35,6 +35,11 @@
 
 VOID VioVideoStreamDestroy(PDEVICE_CONTEXT DevExt, PVIOVIDEO_STREAM Stream)
 {
+    WdfSpinLockAcquire(DevExt->EventQueueLock);
+    DevExt->EventStreamId = 0;
+    DevExt->EventRingCount = 0;
+    WdfSpinLockRelease(DevExt->EventQueueLock);
+    VioVideoCancelEvent(DevExt);
     DevExt->Stream = NULL;
     ExFreePoolWithTag(Stream, VIOVIDEO_POOL_TAG);
 }
@@ -66,6 +71,12 @@ PVIOVIDEO_STREAM VioVideoStreamCreate(PDEVICE_CONTEXT DevExt, WDFFILEOBJECT File
          * the device has acknowledged destruction of the previous stream. */
         stream->StreamId = 1;
         DevExt->Stream = stream;
+        /* Drain completions left on the event queue with delivery disabled
+         * before sending STREAM_CREATE for the next occupant of the slot. */
+        VioVideoProcessEvents(DevExt);
+        WdfSpinLockAcquire(DevExt->EventQueueLock);
+        DevExt->EventStreamId = stream->StreamId;
+        WdfSpinLockRelease(DevExt->EventQueueLock);
     }
     return stream;
 }
