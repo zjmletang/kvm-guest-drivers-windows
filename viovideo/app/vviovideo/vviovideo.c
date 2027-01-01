@@ -54,6 +54,7 @@
 struct VV_DEVICE
 {
     HANDLE handle;
+    BOOL encoder;
     unsigned int command_queue_size; /* descriptors of the command virtqueue, 0 when unknown */
 };
 
@@ -104,6 +105,8 @@ struct VV_STREAM
     unsigned int input_sequence[VV_BUFFER_COUNT];
     VV_INPUT_REQUEST *input_pending[VV_BUFFER_COUNT]; /* index = input resource slot */
 
+    BOOL encoderFailed;
+    BYTE *encoded; /* queue reply and the following compressed frame */
     size_t frame_size;
     unsigned int output_resources[VV_BUFFER_COUNT];
     unsigned int output_count;
@@ -182,7 +185,7 @@ static BOOL vv_ioctl(HANDLE handle,
 }
 
 /* Finds the device interface of the first viovideo device */
-static HANDLE vv_open_device(void)
+static HANDLE vv_open_device(const GUID *guid)
 {
     HDEVINFO devices;
     SP_DEVICE_INTERFACE_DATA interfaceData;
@@ -190,14 +193,14 @@ static HANDLE vv_open_device(void)
     DWORD required = 0;
     HANDLE handle = INVALID_HANDLE_VALUE;
 
-    devices = SetupDiGetClassDevs(&GUID_DEVINTERFACE_VIOVIDEO, NULL, NULL, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+    devices = SetupDiGetClassDevs(guid, NULL, NULL, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
     if (devices == INVALID_HANDLE_VALUE)
     {
         return handle;
     }
     ZeroMemory(&interfaceData, sizeof(interfaceData));
     interfaceData.cbSize = sizeof(interfaceData);
-    if (SetupDiEnumDeviceInterfaces(devices, NULL, &GUID_DEVINTERFACE_VIOVIDEO, 0, &interfaceData) &&
+    if (SetupDiEnumDeviceInterfaces(devices, NULL, guid, 0, &interfaceData) &&
         !SetupDiGetDeviceInterfaceDetail(devices, &interfaceData, NULL, 0, &required, NULL) &&
         GetLastError() == ERROR_INSUFFICIENT_BUFFER && required >= sizeof(*detail))
     {
@@ -222,11 +225,11 @@ static HANDLE vv_open_device(void)
     return handle;
 }
 
-VV_DEVICE *vv_open(void)
+static VV_DEVICE *vv_open_codec(BOOL encoder)
 {
     VV_DEVICE *device;
     VV_DEVICE_INFO info;
-    HANDLE handle = vv_open_device();
+    HANDLE handle = vv_open_device(encoder ? &GUID_DEVINTERFACE_VIOVIDEO_ENCODER : &GUID_DEVINTERFACE_VIOVIDEO);
 
     if (handle == INVALID_HANDLE_VALUE)
     {
@@ -239,11 +242,22 @@ VV_DEVICE *vv_open(void)
         return NULL;
     }
     device->handle = handle;
+    device->encoder = encoder;
     if (vv_get_info(device, &info) == VV_OK)
     {
         device->command_queue_size = info.command_queue_size;
     }
     return device;
+}
+
+VV_DEVICE *vv_open(void)
+{
+    return vv_open_codec(FALSE);
+}
+
+VV_DEVICE *vv_open_encoder(void)
+{
+    return vv_open_codec(TRUE);
 }
 
 void vv_close(VV_DEVICE *device)
@@ -662,34 +676,32 @@ static void vv_destroy_outputs(VV_STREAM *stream)
     stream->output_count = 0;
 }
 
-int vv_create_decoder(VV_DEVICE *device, const VV_DECODER_PARAMS *params, VV_STREAM **out)
+static int vv_create_stream(VV_DEVICE *device,
+                            unsigned int coded,
+                            unsigned int raw,
+                            unsigned int width,
+                            unsigned int height,
+                            VV_STREAM **out)
 {
-    VV_DECODER_PARAMS defaults;
     VV_STREAM *stream;
     VIOVIDEO_STREAM_CREATE_INPUT create;
-    struct virtio_video_params vparams;
-    unsigned int i;
     int rc;
 
     if (device == NULL || out == NULL)
     {
         return VV_ERROR_INVALID;
     }
-    ZeroMemory(&defaults, sizeof(defaults));
-    if (params == NULL)
-    {
-        params = &defaults;
-    }
+    *out = NULL;
     stream = (VV_STREAM *)calloc(1, sizeof(*stream));
     if (stream == NULL)
     {
         return VV_ERROR;
     }
     stream->device = device;
-    stream->coded_format = params->coded_format ? params->coded_format : VIRTIO_VIDEO_FORMAT_FWHT;
-    stream->raw_format = params->raw_format ? params->raw_format : VIRTIO_VIDEO_FORMAT_YUV420;
-    stream->width = params->width ? params->width : VV_DEFAULT_WIDTH;
-    stream->height = params->height ? params->height : VV_DEFAULT_HEIGHT;
+    stream->coded_format = coded;
+    stream->raw_format = raw;
+    stream->width = width;
+    stream->height = height;
     InitializeCriticalSection(&stream->output.lock);
     stream->output.event = CreateEvent(NULL, TRUE, FALSE, NULL);
     if (stream->output.event == NULL)
@@ -697,7 +709,7 @@ int vv_create_decoder(VV_DEVICE *device, const VV_DECODER_PARAMS *params, VV_STR
         rc = VV_ERROR;
         goto Fail;
     }
-    if (stream->width > 16384 || stream->height > 16384 || device->command_queue_size < 6)
+    if (!width || !height || stream->width > 16384 || stream->height > 16384 || device->command_queue_size < 6)
     {
         rc = VV_ERROR_INVALID;
         goto Fail;
@@ -719,6 +731,67 @@ int vv_create_decoder(VV_DEVICE *device, const VV_DECODER_PARAMS *params, VV_STR
         goto Fail;
     }
 
+    *out = stream;
+    return VV_OK;
+
+Fail:
+    if (stream->output.event != NULL)
+    {
+        CloseHandle(stream->output.event);
+    }
+    DeleteCriticalSection(&stream->output.lock);
+    free(stream);
+    return rc;
+}
+
+static void vv_release_stream(VV_STREAM *stream)
+{
+    VIOVIDEO_STREAM_INPUT input = {0};
+    struct virtio_video_cmd_hdr resp;
+    input.stream_id = stream->stream_id;
+    vv_ioctl(stream->device->handle,
+             IOCTL_VIOVIDEO_STREAM_DESTROY,
+             &input,
+             sizeof(input),
+             &resp,
+             sizeof(resp),
+             NULL,
+             INFINITE);
+    vv_output_clear(stream);
+    CloseHandle(stream->output.event);
+    DeleteCriticalSection(&stream->output.lock);
+    free(stream->encoded);
+    free(stream);
+}
+
+int vv_create_decoder(VV_DEVICE *device, const VV_DECODER_PARAMS *params, VV_STREAM **out)
+{
+    VV_DECODER_PARAMS defaults;
+    VV_STREAM *stream;
+    struct virtio_video_params vparams;
+    unsigned int i;
+    int rc;
+
+    if (device == NULL || device->encoder || out == NULL)
+    {
+        return VV_ERROR_INVALID;
+    }
+    *out = NULL;
+    ZeroMemory(&defaults, sizeof(defaults));
+    if (params == NULL)
+    {
+        params = &defaults;
+    }
+    rc = vv_create_stream(device,
+                          params->coded_format ? params->coded_format : VIRTIO_VIDEO_FORMAT_FWHT,
+                          params->raw_format ? params->raw_format : VIRTIO_VIDEO_FORMAT_YUV420,
+                          params->width ? params->width : VV_DEFAULT_WIDTH,
+                          params->height ? params->height : VV_DEFAULT_HEIGHT,
+                          &stream);
+    if (rc != VV_OK)
+    {
+        return rc;
+    }
     /* INPUT queue: the bitstream */
     ZeroMemory(&vparams, sizeof(vparams));
     vparams.queue_type = VIRTIO_VIDEO_QUEUE_TYPE_INPUT;
@@ -765,26 +838,7 @@ int vv_create_decoder(VV_DEVICE *device, const VV_DECODER_PARAMS *params, VV_STR
 DestroyInputs:
     vv_destroy_resources(stream, VIRTIO_VIDEO_QUEUE_TYPE_INPUT);
 DestroyStream:
-    {
-        VIOVIDEO_STREAM_INPUT input;
-        struct virtio_video_resource_queue_resp resp;
-        input.stream_id = stream->stream_id;
-        vv_ioctl(device->handle,
-                 IOCTL_VIOVIDEO_STREAM_DESTROY,
-                 &input,
-                 sizeof(input),
-                 &resp,
-                 sizeof(resp),
-                 NULL,
-                 INFINITE);
-    }
-Fail:
-    if (stream->output.event != NULL)
-    {
-        CloseHandle(stream->output.event);
-    }
-    DeleteCriticalSection(&stream->output.lock);
-    free(stream);
+    vv_release_stream(stream);
     return rc;
 }
 
@@ -800,8 +854,6 @@ static void vv_free_input(VV_INPUT_REQUEST *pending)
 
 void vv_destroy(VV_STREAM *stream)
 {
-    VIOVIDEO_STREAM_INPUT input;
-    struct virtio_video_resource_queue_resp resp;
     unsigned int i;
 
     if (stream == NULL)
@@ -809,6 +861,10 @@ void vv_destroy(VV_STREAM *stream)
         return;
     }
     vv_stop_outputs(stream);
+    if (stream->device->encoder)
+    {
+        vv_queue_clear(stream, VIRTIO_VIDEO_QUEUE_TYPE_OUTPUT);
+    }
     /* Let the device return the bitstream chunks it still holds: a cancelled
      * request would leave its descriptors in the virtqueue for good */
     vv_queue_clear(stream, VIRTIO_VIDEO_QUEUE_TYPE_INPUT);
@@ -823,20 +879,7 @@ void vv_destroy(VV_STREAM *stream)
     }
     vv_destroy_outputs(stream);
     vv_destroy_resources(stream, VIRTIO_VIDEO_QUEUE_TYPE_INPUT);
-    ZeroMemory(&input, sizeof(input));
-    input.stream_id = stream->stream_id;
-    vv_ioctl(stream->device->handle,
-             IOCTL_VIOVIDEO_STREAM_DESTROY,
-             &input,
-             sizeof(input),
-             &resp,
-             sizeof(resp),
-             NULL,
-             INFINITE);
-    vv_output_clear(stream);
-    CloseHandle(stream->output.event);
-    DeleteCriticalSection(&stream->output.lock);
-    free(stream);
+    vv_release_stream(stream);
 }
 
 size_t vv_get_input_buffer_size(VV_STREAM *stream)
@@ -979,7 +1022,7 @@ int vv_submit(VV_STREAM *stream, const void *data, size_t size)
     unsigned int pending = 0, i, slot;
     int rc;
 
-    if (stream == NULL || data == NULL)
+    if (stream == NULL || stream->device->encoder || data == NULL)
     {
         return VV_ERROR_INVALID;
     }
@@ -1034,7 +1077,7 @@ int vv_get_frame(VV_STREAM *stream, VV_FRAME *frame, int timeout_ms)
     VV_QUEUED_FRAME *queued = NULL;
     DWORD wait;
 
-    if (stream == NULL || frame == NULL || frame->data == NULL)
+    if (stream == NULL || stream->device->encoder || frame == NULL || frame->data == NULL)
     {
         return VV_ERROR_INVALID;
     }
@@ -1099,7 +1142,7 @@ int vv_drain(VV_STREAM *stream)
     unsigned int i;
     int rc;
 
-    if (stream == NULL)
+    if (stream == NULL || stream->device->encoder)
     {
         return VV_ERROR_INVALID;
     }
@@ -1136,4 +1179,198 @@ DWORD vv_get_stream_error(VV_STREAM *stream)
 unsigned int vv_get_input_errors(const VV_STREAM *stream)
 {
     return stream->input_errors;
+}
+
+#define VV_FWHT_HEADER 44u
+
+static unsigned int vv_be32(const BYTE *p)
+{
+    return ((unsigned int)p[0] << 24) | ((unsigned int)p[1] << 16) | ((unsigned int)p[2] << 8) | p[3];
+}
+
+/* A stateful FWHT v3 packet contains one coded picture and its header. */
+static size_t vv_fwht_size(const BYTE *p,
+                           size_t available,
+                           unsigned int reported,
+                           unsigned int width,
+                           unsigned int height)
+{
+    unsigned int payload;
+    if (available < VV_FWHT_HEADER || vv_be32(p) != 0x4f4f4f4f || vv_be32(p + 4) != 0xffffffff || vv_be32(p + 8) != 3 ||
+        vv_be32(p + 12) != width || vv_be32(p + 16) != height)
+    {
+        return 0;
+    }
+    payload = vv_be32(p + 40);
+    if (!payload || payload > available - VV_FWHT_HEADER || reported != payload + VV_FWHT_HEADER)
+    {
+        return 0;
+    }
+    return VV_FWHT_HEADER + payload;
+}
+
+static int vv_encoder_capacity(VV_STREAM *stream)
+{
+    struct virtio_video_params p;
+    int rc = vv_get_params(stream, VIRTIO_VIDEO_QUEUE_TYPE_OUTPUT, &p);
+    if (rc != VV_OK)
+    {
+        return rc;
+    }
+    if (p.format != stream->coded_format || p.num_planes != 1 || p.frame_width != stream->width ||
+        p.frame_height != stream->height || p.plane_formats[0].plane_size <= VV_FWHT_HEADER ||
+        p.plane_formats[0].plane_size > VV_MAX_QUEUED_BYTES)
+    {
+        return VV_ERROR_DEVICE;
+    }
+    stream->frame_size = p.plane_formats[0].plane_size;
+    return VV_OK;
+}
+
+int vv_create_fwht_encoder(VV_DEVICE *device, unsigned int width, unsigned int height, VV_STREAM **out)
+{
+    VV_STREAM *stream;
+    struct virtio_video_params p = {0};
+    size_t size;
+    int rc;
+
+    if (!device || !device->encoder || !out || !width || !height || width > 16384 || height > 16384 || (width & 1) ||
+        (height & 1))
+    {
+        return VV_ERROR_INVALID;
+    }
+    *out = NULL;
+    size = (size_t)width * height * 3 / 2;
+    if (size > VV_MAX_QUEUED_BYTES)
+    {
+        return VV_ERROR_TOO_LARGE;
+    }
+    rc = vv_create_stream(device, VIRTIO_VIDEO_FORMAT_FWHT, VIRTIO_VIDEO_FORMAT_YUV420, width, height, &stream);
+    if (rc != VV_OK)
+    {
+        return rc;
+    }
+    p.queue_type = VIRTIO_VIDEO_QUEUE_TYPE_INPUT;
+    p.format = stream->raw_format;
+    p.frame_width = width;
+    p.frame_height = height;
+    p.num_planes = 1;
+    p.resource_type = VIRTIO_VIDEO_MEM_TYPE_GUEST_PAGES;
+    rc = vv_set_params(stream, &p);
+    if (rc == VV_OK)
+    {
+        rc = vv_get_params(stream, VIRTIO_VIDEO_QUEUE_TYPE_INPUT, &p);
+    }
+    if (rc != VV_OK)
+    {
+        goto Fail;
+    }
+    if (p.format != stream->raw_format || p.num_planes != 1 || p.frame_width != width || p.frame_height != height ||
+        p.plane_formats[0].stride != width || p.plane_formats[0].plane_size != size)
+    {
+        rc = VV_ERROR_DEVICE;
+        goto Fail;
+    }
+    stream->input_buffer_size = size;
+    rc = vv_encoder_capacity(stream);
+    if (rc != VV_OK)
+    {
+        goto Fail;
+    }
+    stream->encoded = (BYTE *)malloc(VV_QUEUE_RESP_SIZE + stream->frame_size);
+    if (!stream->encoded)
+    {
+        rc = VV_ERROR;
+        goto Fail;
+    }
+    rc = vv_create_resource(stream, VIRTIO_VIDEO_QUEUE_TYPE_INPUT, size, &stream->input_resources[0]);
+    if (rc != VV_OK)
+    {
+        goto Fail;
+    }
+    rc = vv_create_resource(stream, VIRTIO_VIDEO_QUEUE_TYPE_OUTPUT, stream->frame_size, &stream->output_resources[0]);
+    if (rc != VV_OK)
+    {
+        vv_destroy_resources(stream, VIRTIO_VIDEO_QUEUE_TYPE_INPUT);
+        goto Fail;
+    }
+    *out = stream;
+    return VV_OK;
+Fail:
+    vv_release_stream(stream);
+    return rc;
+}
+
+/* FWHT is synchronous at the picture boundary. Retire both buffers
+ * before returning so the caller never has to drain delayed pictures. */
+int vv_encode_fwht(VV_STREAM *stream, const void *data, size_t size, VV_FRAME *packet)
+{
+    VIOVIDEO_RESOURCE_QUEUE_INPUT q = {0};
+    struct virtio_video_resource_queue_resp *resp;
+    const BYTE *payload;
+    DWORD bytes = 0;
+    size_t length;
+    int rc;
+
+    if (!stream || !stream->encoded || !data || !packet || size != stream->input_buffer_size)
+    {
+        return VV_ERROR_INVALID;
+    }
+    packet->size = 0;
+    packet->flags = 0;
+    if (stream->encoderFailed)
+    {
+        return VV_ERROR_STREAM;
+    }
+    if (!packet->data || packet->capacity < stream->frame_size)
+    {
+        packet->size = stream->frame_size;
+        return VV_ERROR_TOO_LARGE;
+    }
+    q.stream_id = stream->stream_id;
+    q.queue_type = VIRTIO_VIDEO_QUEUE_TYPE_OUTPUT;
+    q.resource_id = stream->output_resources[0];
+    q.num_data_sizes = 1;
+    q.data_bytes = (ULONG)stream->frame_size;
+    rc = vv_input_queue(stream, data, size, 0);
+    if (rc != VV_OK)
+    {
+        return rc;
+    }
+    stream->encoderFailed = TRUE;
+    if (!vv_ioctl(stream->device->handle,
+                  IOCTL_VIOVIDEO_RESOURCE_QUEUE,
+                  &q,
+                  sizeof(q),
+                  stream->encoded,
+                  (DWORD)(VV_QUEUE_RESP_SIZE + stream->frame_size),
+                  &bytes,
+                  VV_INPUT_TIMEOUT))
+    {
+        stream->output.error = GetLastError();
+        return stream->output.error == WAIT_TIMEOUT ? VV_ERROR_TIMEOUT : VV_ERROR;
+    }
+    rc = vv_input_wait(stream, 0, VV_INPUT_TIMEOUT);
+    if (rc != VV_OK)
+    {
+        return rc;
+    }
+    resp = (struct virtio_video_resource_queue_resp *)stream->encoded;
+    if (stream->input_errors || bytes < VV_QUEUE_RESP_SIZE || bytes > VV_QUEUE_RESP_SIZE + stream->frame_size ||
+        resp->hdr.type != VIRTIO_VIDEO_RESP_OK_RESOURCE_QUEUE || resp->hdr.stream_id != stream->stream_id ||
+        (resp->flags & (VIRTIO_VIDEO_BUFFER_FLAG_ERR | VIRTIO_VIDEO_BUFFER_FLAG_EOS)))
+    {
+        return VV_ERROR_STREAM;
+    }
+    payload = stream->encoded + VV_QUEUE_RESP_SIZE;
+    length = vv_fwht_size(payload, bytes - VV_QUEUE_RESP_SIZE, resp->size, stream->width, stream->height);
+    if (!length)
+    {
+        return VV_ERROR_DEVICE;
+    }
+    memcpy(packet->data, payload, length);
+    packet->size = length;
+    packet->flags = resp->flags;
+    stream->encoderFailed = FALSE;
+    return VV_OK;
 }
