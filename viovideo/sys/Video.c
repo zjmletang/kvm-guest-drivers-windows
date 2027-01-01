@@ -103,6 +103,11 @@ static ULONG VioVideoMinimumResponse(ULONG Type)
     {
         case VIRTIO_VIDEO_RESP_OK_GET_PARAMS:
             return sizeof(struct virtio_video_get_params_resp);
+        case VIRTIO_VIDEO_RESP_OK_GET_CONTROL:
+            return sizeof(struct virtio_video_get_control_resp) + sizeof(struct virtio_video_control_val_bitrate);
+        case VIRTIO_VIDEO_RESP_OK_QUERY_CONTROL:
+            return sizeof(struct virtio_video_query_control_resp) +
+                   sizeof(struct virtio_video_query_control_resp_profile);
         case VIRTIO_VIDEO_RESP_OK_QUERY_CAPABILITY:
             return sizeof(struct virtio_video_query_capability_resp);
         default:
@@ -307,6 +312,10 @@ NTSTATUS VioVideoCommandSync(IN PDEVICE_CONTEXT DevExt,
     if (ExpectedType == VIRTIO_VIDEO_RESP_OK_QUERY_CAPABILITY)
     {
         entry->RespSize = DevExt->CapsSize;
+    }
+    else if (ExpectedType == VIRTIO_VIDEO_RESP_OK_QUERY_CONTROL)
+    {
+        entry->RespSize = DevExt->RespSize;
     }
     else
     {

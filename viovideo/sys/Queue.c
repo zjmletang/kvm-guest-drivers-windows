@@ -46,6 +46,11 @@ static __inline BOOLEAN VioVideoQueueTypeValid(IN ULONG QueueType)
     return QueueType == VIRTIO_VIDEO_QUEUE_TYPE_INPUT || QueueType == VIRTIO_VIDEO_QUEUE_TYPE_OUTPUT;
 }
 
+static __inline BOOLEAN VioVideoControlValid(IN ULONG Control)
+{
+    return Control >= VIRTIO_VIDEO_CONTROL_BITRATE && Control <= VIRTIO_VIDEO_CONTROL_PREPEND_SPSPPS_TO_IDR;
+}
+
 static NTSTATUS VioVideoGetStream(IN PDEVICE_CONTEXT DevExt,
                                   IN WDFREQUEST Request,
                                   IN ULONG StreamId,
@@ -573,6 +578,144 @@ static VOID VioVideoIoSetParams(IN WDFREQUEST Request, IN PDEVICE_CONTEXT DevExt
     WdfRequestComplete(Request, status);
 }
 
+static VOID VioVideoIoQueryControl(IN WDFREQUEST Request, IN PDEVICE_CONTEXT DevExt)
+{
+    NTSTATUS status;
+    PVIOVIDEO_CONTROL_INPUT input;
+    PVOID output;
+    SIZE_T outputLength;
+    struct virtio_video_query_control cmd;
+    ULONG len = 0;
+
+    status = WdfRequestRetrieveInputBuffer(Request, sizeof(*input), (PVOID *)&input, NULL);
+    if (!NT_SUCCESS(status))
+    {
+        goto Complete;
+    }
+    if (!VioVideoControlValid(input->control))
+    {
+        status = STATUS_INVALID_PARAMETER;
+        goto Complete;
+    }
+    status = WdfRequestRetrieveOutputBuffer(Request, sizeof(cmd.hdr), &output, &outputLength);
+    if (!NT_SUCCESS(status))
+    {
+        goto Complete;
+    }
+
+    RtlZeroMemory(&cmd, sizeof(cmd));
+    cmd.hdr.type = VIRTIO_VIDEO_CMD_QUERY_CONTROL;
+    cmd.control = input->control;
+    cmd.format = input->format;
+    status = VioVideoCommandSync(DevExt,
+                                 VIRTIO_VIDEO_RESP_OK_QUERY_CONTROL,
+                                 &cmd,
+                                 sizeof(cmd),
+                                 NULL,
+                                 0,
+                                 output,
+                                 (ULONG)outputLength,
+                                 &len);
+    WdfRequestCompleteWithInformation(Request, status, len);
+    return;
+
+Complete:
+    WdfRequestComplete(Request, status);
+}
+
+static VOID VioVideoIoGetControl(IN WDFREQUEST Request, IN PDEVICE_CONTEXT DevExt)
+{
+    NTSTATUS status;
+    PVIOVIDEO_CONTROL_INPUT input;
+    PVIOVIDEO_STREAM stream;
+    PVOID output;
+    SIZE_T outputLength;
+    struct virtio_video_get_control cmd;
+    ULONG len = 0;
+
+    status = WdfRequestRetrieveInputBuffer(Request, sizeof(*input), (PVOID *)&input, NULL);
+    if (!NT_SUCCESS(status))
+    {
+        goto Complete;
+    }
+    if (!VioVideoControlValid(input->control))
+    {
+        status = STATUS_INVALID_PARAMETER;
+        goto Complete;
+    }
+    status = VioVideoGetStream(DevExt, Request, input->stream_id, &stream);
+    if (!NT_SUCCESS(status))
+    {
+        goto Complete;
+    }
+    status = WdfRequestRetrieveOutputBuffer(Request,
+                                            sizeof(struct virtio_video_get_control_resp),
+                                            &output,
+                                            &outputLength);
+    if (!NT_SUCCESS(status))
+    {
+        goto Complete;
+    }
+
+    RtlZeroMemory(&cmd, sizeof(cmd));
+    cmd.hdr.type = VIRTIO_VIDEO_CMD_GET_CONTROL;
+    cmd.hdr.stream_id = stream->StreamId;
+    cmd.control = input->control;
+    status = VioVideoCommandSync(DevExt,
+                                 VIRTIO_VIDEO_RESP_OK_GET_CONTROL,
+                                 &cmd,
+                                 sizeof(cmd),
+                                 NULL,
+                                 0,
+                                 output,
+                                 (ULONG)outputLength,
+                                 &len);
+    WdfRequestCompleteWithInformation(Request, status, len);
+    return;
+
+Complete:
+    WdfRequestComplete(Request, status);
+}
+
+static VOID VioVideoIoSetControl(IN WDFREQUEST Request, IN PDEVICE_CONTEXT DevExt)
+{
+    NTSTATUS status;
+    PVIOVIDEO_SET_CONTROL_INPUT input;
+    PVIOVIDEO_STREAM stream;
+    struct
+    {
+        struct virtio_video_set_control cmd;
+        UINT64 value;
+    } cmd;
+
+    status = WdfRequestRetrieveInputBuffer(Request, sizeof(*input), (PVOID *)&input, NULL);
+    if (!NT_SUCCESS(status))
+    {
+        WdfRequestComplete(Request, status);
+        return;
+    }
+    if (!VioVideoControlValid(input->control))
+    {
+        WdfRequestComplete(Request, STATUS_INVALID_PARAMETER);
+        return;
+    }
+    status = VioVideoGetStream(DevExt, Request, input->stream_id, &stream);
+    if (!NT_SUCCESS(status))
+    {
+        WdfRequestComplete(Request, status);
+        return;
+    }
+
+    /* Every control value is a 32-bit value followed by padding */
+    RtlZeroMemory(&cmd, sizeof(cmd));
+    cmd.cmd.hdr.type = VIRTIO_VIDEO_CMD_SET_CONTROL;
+    cmd.cmd.hdr.stream_id = stream->StreamId;
+    cmd.cmd.control = input->control;
+    cmd.value = input->value;
+    status = VioVideoCommandSync(DevExt, VIRTIO_VIDEO_RESP_OK_NODATA, &cmd, sizeof(cmd), NULL, 0, NULL, 0, NULL);
+    WdfRequestComplete(Request, status);
+}
+
 /* Unmark under the same lock used by cancellation. A cancelled request
  * belongs to EvtRequestCancel and must never be touched again here. */
 static WDFREQUEST VioVideoClaimRequest(WDFREQUEST *Slot)
@@ -715,6 +858,15 @@ VOID VioVideoEvtIoDeviceControl(IN WDFQUEUE Queue,
             break;
         case IOCTL_VIOVIDEO_SET_PARAMS:
             VioVideoIoSetParams(Request, devCtx);
+            break;
+        case IOCTL_VIOVIDEO_QUERY_CONTROL:
+            VioVideoIoQueryControl(Request, devCtx);
+            break;
+        case IOCTL_VIOVIDEO_GET_CONTROL:
+            VioVideoIoGetControl(Request, devCtx);
+            break;
+        case IOCTL_VIOVIDEO_SET_CONTROL:
+            VioVideoIoSetControl(Request, devCtx);
             break;
         case IOCTL_VIOVIDEO_GET_EVENT:
             VioVideoIoGetEvent(Request, devCtx);
