@@ -432,6 +432,12 @@ static VOID VioVideoIoResourceQueue(IN WDFREQUEST Request, IN PDEVICE_CONTEXT De
         {
             dataBytes = min(dataBytes, input->data_bytes);
         }
+        /* The caller may need the entire plane for self-delimiting
+         * bitstreams when the device omits the encoded byte count. */
+        if (DevExt->Encoder)
+        {
+            RtlZeroMemory(resource->Va, resource->Size);
+        }
     }
 
     RtlZeroMemory(&cmd, sizeof(cmd));

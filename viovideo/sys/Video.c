@@ -169,15 +169,26 @@ static VOID VioVideoCompleteEntry(PDEVICE_CONTEXT DevExt, PVIOVIDEO_CMD_ENTRY En
         {
             status = STATUS_DEVICE_PROTOCOL_ERROR;
         }
+        if (NT_SUCCESS(status) && Entry->OutputQueue && DevExt->Encoder &&
+            (resp.size > Entry->OutputDataBytes || resp.size > Entry->Resource->Size ||
+             resp.size > Entry->OutputLength - sizeof(resp)))
+        {
+            status = STATUS_DEVICE_PROTOCOL_ERROR;
+        }
         if (NT_SUCCESS(status))
         {
             resp.hdr.stream_id = cmd->stream_id;
             RtlCopyMemory(Entry->OutputBuffer, &resp, sizeof(resp));
             bytes = sizeof(resp);
-            if (Entry->OutputQueue && !(resp.flags & (VIRTIO_VIDEO_BUFFER_FLAG_ERR | VIRTIO_VIDEO_BUFFER_FLAG_EOS)))
+            if (Entry->OutputQueue && !(resp.flags & VIRTIO_VIDEO_BUFFER_FLAG_ERR) &&
+                (!(resp.flags & VIRTIO_VIDEO_BUFFER_FLAG_EOS) || (DevExt->Encoder && resp.size)))
             {
                 ULONG data = (ULONG)min(Entry->OutputDataBytes, Entry->Resource->Size);
                 data = (ULONG)min(data, Entry->OutputLength - sizeof(resp));
+                if (DevExt->Encoder && resp.size)
+                {
+                    data = resp.size;
+                }
                 RtlCopyMemory((PUCHAR)Entry->OutputBuffer + sizeof(resp), Entry->Resource->Va, data);
                 bytes += data;
             }
