@@ -131,6 +131,8 @@ struct _DEVICE_CONTEXT
     EX_RUNDOWN_REF DpcRundown;
     BOOLEAN MessageSignaled;
     WDFDEVICE Device;
+    BOOLEAN InterfaceRegistered;
+    BOOLEAN Encoder;
 
     PVIOQUEUE CmdVirtQueue;
     PVIOQUEUE EventVirtQueue;
