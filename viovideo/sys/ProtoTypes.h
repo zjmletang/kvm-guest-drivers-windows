@@ -65,6 +65,13 @@ typedef struct virtqueue VIOQUEUE, *PVIOQUEUE;
 typedef struct VirtIOBufferDescriptor VIO_SG, *PVIO_SG;
 
 typedef struct _DEVICE_CONTEXT DEVICE_CONTEXT, *PDEVICE_CONTEXT;
+typedef struct _VIOVIDEO_STREAM VIOVIDEO_STREAM, *PVIOVIDEO_STREAM;
+
+struct _VIOVIDEO_STREAM
+{
+    ULONG StreamId;
+    WDFFILEOBJECT FileObject;
+};
 
 /*
  * A command descriptor carries one command through the command virtqueue.
@@ -110,6 +117,7 @@ struct _DEVICE_CONTEXT
 
     /* Serialize passive operations, never taken by the DPC or cancel callback. */
     WDFWAITLOCK StreamLock;
+    PVIOVIDEO_STREAM Stream;
     BOOLEAN Failed;
 
     struct virtio_video_config Config;
@@ -146,6 +154,11 @@ NTSTATUS VioVideoCommandSync(IN PDEVICE_CONTEXT DevExt,
                              IN ULONG ResponseBufferLength,
                              OUT PULONG ResponseLength);
 NTSTATUS VioVideoCommandMapResponse(IN ULONG ExpectedType, IN ULONG ResponseType);
+
+/* Stream.c */
+PVIOVIDEO_STREAM VioVideoStreamCreate(IN PDEVICE_CONTEXT DevExt, IN WDFFILEOBJECT FileObject);
+VOID VioVideoStreamDestroy(IN PDEVICE_CONTEXT DevExt, IN PVIOVIDEO_STREAM Stream);
+NTSTATUS VioVideoCloseStream(IN PDEVICE_CONTEXT DevExt, IN PVIOVIDEO_STREAM Stream);
 
 /* Queue.c */
 EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL VioVideoEvtIoDeviceControl;

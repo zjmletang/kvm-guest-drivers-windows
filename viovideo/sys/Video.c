@@ -101,6 +101,8 @@ static ULONG VioVideoMinimumResponse(ULONG Type)
 {
     switch (Type)
     {
+        case VIRTIO_VIDEO_RESP_OK_GET_PARAMS:
+            return sizeof(struct virtio_video_get_params_resp);
         case VIRTIO_VIDEO_RESP_OK_QUERY_CAPABILITY:
             return sizeof(struct virtio_video_query_capability_resp);
         default:
@@ -113,10 +115,12 @@ static ULONG VioVideoMinimumResponse(ULONG Type)
 static VOID VioVideoCompleteSyncLocked(IN PVIOVIDEO_CMD_ENTRY Entry)
 {
     struct virtio_video_cmd_hdr *hdr = (struct virtio_video_cmd_hdr *)VioVideoEntryRespVa(Entry);
+    const struct virtio_video_cmd_hdr *cmd = Entry->Va;
     PKEVENT event = Entry->SyncEvent;
 
     if (Entry->UsedLen > Entry->RespSize || Entry->UsedLen < sizeof(*hdr) ||
-        Entry->UsedLen < VioVideoMinimumResponse(hdr->type))
+        Entry->UsedLen < VioVideoMinimumResponse(hdr->type) ||
+        (hdr->stream_id != 0 && hdr->stream_id != cmd->stream_id))
     {
         Entry->Status = STATUS_DEVICE_PROTOCOL_ERROR;
         Entry->UsedLen = 0;
@@ -232,7 +236,16 @@ NTSTATUS VioVideoCommandSync(IN PDEVICE_CONTEXT DevExt,
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
-    entry->RespSize = DevExt->CapsSize;
+    /* Some devices report the full writable descriptor as used. Advertise
+     * the wire size for fixed replies, independent of the pool block size. */
+    if (ExpectedType == VIRTIO_VIDEO_RESP_OK_QUERY_CAPABILITY)
+    {
+        entry->RespSize = DevExt->CapsSize;
+    }
+    else
+    {
+        entry->RespSize = VioVideoMinimumResponse(ExpectedType);
+    }
     RtlZeroMemory(entry->Va, VIOVIDEO_BLOCK_HEADER_SIZE + entry->RespSize);
     RtlCopyMemory(entry->Va, Command, CommandSize);
     if (EntriesSize > 0)
@@ -518,6 +531,10 @@ VOID VioVideoTerminate(IN WDFDEVICE Device)
                                                       VIOVIDEO_CMD_ENTRY,
                                                       ListEntry);
         VioVideoEntryReleaseLocked(devCtx, entry);
+    }
+    if (devCtx->Stream != NULL)
+    {
+        VioVideoStreamDestroy(devCtx, devCtx->Stream);
     }
     VioVideoCommandPoolsFree(devCtx);
     WdfWaitLockRelease(devCtx->StreamLock);
