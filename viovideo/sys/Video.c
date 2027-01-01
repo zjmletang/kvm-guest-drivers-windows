@@ -1,7 +1,6 @@
 /*
  * This file implements the virtio-video command and event virtqueue handling
  *
- * Copyright (c) 2026  Red Hat, Inc.
  * Copyright (c) 2026 Alibaba Cloud Computing Ltd.
  *
  * Redistribution and use in source and binary forms, with or without

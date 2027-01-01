@@ -1,7 +1,7 @@
 /*
  * This file contains PnP, power and interrupt routines of the virtio video driver
  *
- * Copyright (c) 2026  Red Hat, Inc.
+ * Copyright (c) 2022 Red Hat, Inc.
  * Copyright (c) 2026 Alibaba Cloud Computing Ltd.
  *
  * Redistribution and use in source and binary forms, with or without
