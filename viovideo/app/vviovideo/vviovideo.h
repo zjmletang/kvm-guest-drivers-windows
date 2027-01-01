@@ -83,6 +83,15 @@ extern "C"
     int vv_create_decoder(VV_DEVICE *device, const VV_DECODER_PARAMS *params, VV_STREAM **stream);
     void vv_destroy(VV_STREAM *stream);
 
+    /* Single-plane YUV420 to FWHT v3, one picture at a time. Use vv_destroy
+     * to release the stream. All calls on a stream must be serialized. */
+    int vv_create_fwht_encoder(VV_DEVICE *device, unsigned int width, unsigned int height, VV_STREAM **out);
+
+    /* Pass a complete raw frame. VV_ERROR_TOO_LARGE reports the required
+     * packet capacity in packet->size without consuming the frame. After
+     * a device or transport error destroy the stream before retrying. */
+    int vv_encode_fwht(VV_STREAM *stream, const void *data, size_t size, VV_FRAME *packet);
+
     /* Queues a bitstream chunk for decoding. The chunk must fit one input buffer
      * of the stream (the size is reported by vv_get_input_buffer_size()) and, for
      * the codecs that need whole frames in a buffer, must be frame aligned.
